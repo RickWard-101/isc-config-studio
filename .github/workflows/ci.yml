@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Unit tests
+        run: python -m unittest discover -s tests -v
+
+  isc-validators:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install BIND and Kea tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bind9-utils kea-dhcp4-server
+      - name: Allow Kea to read the generated config
+        # The packaged AppArmor profile only lets kea-dhcp4 read /etc/kea/**,
+        # so a config in the workspace fails with "Unable to open file".
+        run: sudo apparmor_parser -R /etc/apparmor.d/usr.sbin.kea-dhcp4 || true
+      - name: Generate and validate with the real tools
+        run: |
+          export PATH="/usr/sbin:$PATH"
+          mkdir -p out
+          printf '{"bind_dir": "%s/out", "bind_cache_dir": "/tmp", "lan_interface": "lo", "lease_database": "/tmp/kea-leases4.csv"}\n' "$PWD" > settings.json
+          python -m isc_config_studio generate --layout single --config settings.json --output out
+          python -m isc_config_studio validate --require-tools --dir out
