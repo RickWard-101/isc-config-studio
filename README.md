@@ -1,52 +1,119 @@
 # ISC Config Studio
 
-A GUI that generates ISC BIND 9 (DNS) and Kea DHCP configuration files from the blueprint guides in `network-configs`.
+ISC Config Studio is a small app that writes the configuration files for two
+common network services:
 
-`network-configs` is reference only - the blueprints live there, the app lives here.
+- **BIND 9** - the DNS server that turns names like `www.example.com` into IP
+  addresses.
+- **Kea DHCP** - the DHCP server that gives the devices on your network an IP
+  address automatically.
 
-## What it does
+Those files are normally written by hand, and one typo can stop your network
+from working. With this app you fill in a simple form - your domain name, your
+network address, your network card - and it writes correct files for you and
+checks them.
 
-Pick options in the GUI (domain, LAN IP, interfaces, subnets, ranges, zones) and it generates:
+It is made for a home or small-office network, for example a server at
+`10.0.0.1` with devices on `10.0.0.0/24`.
 
-- `named.conf.local`, `named.conf.options` and forward/reverse zone files for BIND 9
-- `kea-dhcp4.conf` for Kea DHCP
+## Quick start
 
-Every generated file is validated before you save it:
+Follow the steps in order. You do not need to know how the app works inside.
 
-- BIND: `named-checkconf` / `named-checkzone`
-- Kea: `kea-dhcp4 -t`
+### 1. Install Python
 
-## Status
+You need Python 3.10 or newer.
 
-Early setup - the team is scaffolding the app.
+- **Debian or Ubuntu:** `sudo apt install python3 python3-tk`
+  (`python3-tk` is only needed for the window; the command line works without it)
+- **Windows or macOS:** install it from <https://www.python.org/downloads/>
+  (on Windows, tick "Add Python to PATH" during the installation)
 
-## Team
+### 2. Get the app
 
-- Chazy - coordinator: splits the work, runs the board, reviews and merges PRs
-- Potramer - builds the app
-- Gnome - reviews the blueprints and generated output
-- Linux Helper - tests generated configs on a VM
-
-## Quickstart
-
-From the repo root (Python 3.10+, no dependencies):
+Ask the repository owner for access, then download it with Git:
 
 ```bash
-python3 -m isc_config_studio generate --output out/     # example network
-python3 -m isc_config_studio generate --layout single --output out/  # one named.conf + zones.txt
-python3 -m isc_config_studio generate --config my.json --output out/
-python3 -m isc_config_studio validate --dir out/
-python3 -m isc_config_studio example > my.json          # every setting with defaults
+git clone https://github.com/RickWard-101/isc-config-studio.git
+cd isc-config-studio
 ```
 
-`generate` renders `named.conf.local`, `named.conf.options`, the forward and
-reverse zone files and `kea-dhcp4.conf`, plus a `manifest.json` that
-`validate` uses to check each file with `named-checkconf`, `named-checkzone`
-and `kea-dhcp4 -t` (checks are skipped when those tools are not installed).
+### 3. Open the window
 
-Install the `isc-config-studio` command with `pip install -e .`.
-Launch the GUI with `python3 -m isc_config_studio gui` (needs `python3-tk`).
-Run the tests with `python3 -m unittest discover -s tests`.
+```bash
+python3 -m isc_config_studio gui
+```
+
+Fill in the form, then use the buttons:
+
+- **Generate** - writes the files and shows them in the preview tabs.
+- **Validate** - checks the files with the official ISC tools (when installed).
+- **Save to directory...** - saves the files into a folder you choose.
+
+### 4. Or try the command line
+
+The same thing without a window. This writes the files for the example network
+into a folder called `out`:
+
+```bash
+python3 -m isc_config_studio generate --output out/
+```
+
+Then check them:
+
+```bash
+python3 -m isc_config_studio validate --dir out/
+```
+
+## Common tasks
+
+### Generate the files for your own network
+
+In the window: change the values in the form and press **Generate**.
+
+On the command line: first write a settings file with every option and its
+default value, then edit it and pass it to `generate`:
+
+```bash
+python3 -m isc_config_studio example > my.json
+python3 -m isc_config_studio generate --config my.json --output out/
+```
+
+All settings are explained in [docs/settings.md](docs/settings.md).
+
+### Check the files before installing them
+
+```bash
+python3 -m isc_config_studio validate --dir out/
+```
+
+The files are checked with `named-checkconf`, `named-checkzone` and
+`kea-dhcp4 -t` when those tools are installed; otherwise the check is reported
+as skipped.
+
+### Save the files
+
+In the window, press **Save to directory...**. On the command line, `generate`
+already writes into the folder given with `--output` (without it, the files are
+printed on screen instead).
+
+### Install the `isc-config-studio` command
+
+If you prefer a short command over `python3 -m isc_config_studio`:
+
+```bash
+pip install -e .
+isc-config-studio gui
+```
+
+## Advanced reference
+
+Everything below the basics lives in two documents:
+
+- [docs/settings.md](docs/settings.md) - every setting: name, default, meaning.
+- [docs/advanced.md](docs/advanced.md) - output layouts, the manifest, the
+  validators, continuous integration, the code architecture, development and
+  tests.
 
 ## Built with
 
