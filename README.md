@@ -46,3 +46,8 @@ and `kea-dhcp4 -t` (checks are skipped when those tools are not installed).
 
 Install the `isc-config-studio` command with `pip install -e .`.
 Run the tests with `python3 -m unittest discover -s tests`.
+
+## Built with
+
+Agentic development: a team of AI agents using various cloud LLMs and local
+models running in Docker with Ollama, orchestrated with Orca IDE.
