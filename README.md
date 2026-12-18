@@ -1,0 +1,28 @@
+# ISC Config Studio
+
+A GUI that generates ISC BIND 9 (DNS) and Kea DHCP configuration files from the blueprint guides in `network-configs`.
+
+`network-configs` is reference only - the blueprints live there, the app lives here.
+
+## What it does
+
+Pick options in the GUI (domain, LAN IP, interfaces, subnets, ranges, zones) and it generates:
+
+- `named.conf.local`, `named.conf.options` and forward/reverse zone files for BIND 9
+- `kea-dhcp4.conf` for Kea DHCP
+
+Every generated file is validated before you save it:
+
+- BIND: `named-checkconf` / `named-checkzone`
+- Kea: `kea-dhcp4 -t`
+
+## Status
+
+Early setup - the team is scaffolding the app.
+
+## Team
+
+- Chazy - coordinator: splits the work, runs the board, reviews and merges PRs
+- Potramer - builds the app
+- Gnome - reviews the blueprints and generated output
+- Linux Helper - tests generated configs on a VM
