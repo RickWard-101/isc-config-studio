@@ -1,0 +1,35 @@
+{
+  "domain": "example.com",
+  "lan_ip": "10.0.0.1",
+  "lan_prefix": 24,
+  "lan_interface": "enp2s0",
+  "bind_dir": "/etc/bind",
+  "dns_mode": "forwarder",
+  "forwarders": [
+    "1.1.1.1",
+    "8.8.8.8"
+  ],
+  "nameservers": [
+    "ns1",
+    "ns2"
+  ],
+  "hosts": [
+    {
+      "name": "www",
+      "ip": "10.0.0.2"
+    }
+  ],
+  "ttl": 604800,
+  "reverse_ttl": 86400,
+  "serial": 1,
+  "refresh": 86400,
+  "retry": 7200,
+  "expire": 604800,
+  "minimum": 86400,
+  "dhcp_pool_start": "10.0.0.10",
+  "dhcp_pool_end": "10.0.0.100",
+  "lease_database": "/var/lib/kea/kea-leases4.csv",
+  "valid_lifetime": 4000,
+  "renew_timer": 1000,
+  "rebind_timer": 2000
+}

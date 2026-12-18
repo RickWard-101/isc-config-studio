@@ -1,0 +1,187 @@
+"""Render the BIND 9 and Kea DHCP configuration files."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+from . import templates
+from .models import StudioConfig
+
+MANIFEST_NAME = "manifest.json"
+
+
+@dataclass(frozen=True)
+class GeneratedFile:
+    """One rendered config file."""
+
+    name: str
+    role: str  # "bind-conf" | "bind-zone" | "kea-conf"
+    content: str
+    zone: str | None = None
+
+
+def _forward_records(config: StudioConfig) -> str:
+    lines = [f"@       IN      NS      {nameserver}.{config.domain}." for nameserver in config.nameservers]
+    lines.append(";")
+    for nameserver in config.nameservers:
+        lines.append(f"{nameserver:<7} IN      A       {config.lan_ip}")
+    lines.append(f"@       IN      A       {config.lan_ip}")
+    for host in config.hosts:
+        lines.append(f"{host.name:<7} IN      A       {host.ip}")
+    return "\n".join(lines) + "\n"
+
+
+def _reverse_records(config: StudioConfig) -> str:
+    lines = [f"@       IN      NS      {nameserver}.{config.domain}." for nameserver in config.nameservers]
+    lines.append(";")
+    for octet, target in config.reverse_records():
+        lines.append(f"{octet:<7} IN      PTR     {target}")
+    return "\n".join(lines) + "\n"
+
+
+def _dns_mode_block(config: StudioConfig) -> str:
+    if config.dns_mode == "recursive":
+        return "    // Full recursive resolution (no forwarders)\n    recursion yes;\n    forwarders {};"
+    forwarders = "\n".join(f"        {address};" for address in config.forwarders)
+    return (
+        "    // Upstream forwarders (relay mode)\n"
+        "    forwarders {\n"
+        f"{forwarders}\n"
+        "    };\n"
+        "    forward only;"
+    )
+
+
+def _pad(value: int) -> str:
+    """Left-align SOA numbers so their comments line up."""
+    return f"{value:<10}"
+
+
+def _zone_context(config: StudioConfig) -> dict[str, object]:
+    return {
+        "domain": config.domain,
+        "primary_ns": f"{config.nameservers[0]}.{config.domain}.",
+        "serial": _pad(config.serial),
+        "refresh": _pad(config.refresh),
+        "retry": _pad(config.retry),
+        "expire": _pad(config.expire),
+        "minimum": _pad(config.minimum),
+    }
+
+
+def generate_named_conf_local(config: StudioConfig) -> str:
+    return templates.render(
+        templates.NAMED_CONF_LOCAL,
+        {
+            "domain": config.domain,
+            "forward_zone_file": config.forward_zone_file,
+            "reverse_zone": config.reverse_zone,
+            "reverse_zone_file": config.reverse_zone_file,
+        },
+    )
+
+
+def generate_named_conf_options(config: StudioConfig) -> str:
+    return templates.render(
+        templates.NAMED_CONF_OPTIONS,
+        {
+            "lan_network": config.lan_network_cidr,
+            "lan_ip": config.lan_ip,
+            "dns_mode_block": _dns_mode_block(config),
+        },
+    )
+
+
+def generate_forward_zone(config: StudioConfig) -> str:
+    context = _zone_context(config)
+    context.update({"ttl": config.ttl, "records": _forward_records(config)})
+    return templates.render(templates.FORWARD_ZONE, context)
+
+
+def generate_reverse_zone(config: StudioConfig) -> str:
+    context = _zone_context(config)
+    context.update(
+        {
+            "reverse_ttl": config.reverse_ttl,
+            "lan_network": config.lan_network_cidr,
+            "records": _reverse_records(config),
+        }
+    )
+    return templates.render(templates.REVERSE_ZONE, context)
+
+
+def generate_kea_dhcp4(config: StudioConfig) -> str:
+    """The Kea JSON block from the ISC Kea DHCP blueprint, with placeholders filled."""
+    document = {
+        "Dhcp4": {
+            "interfaces-config": {"interfaces": [config.lan_interface]},
+            "lease-database": {
+                "type": "memfile",
+                "persist": True,
+                "name": config.lease_database,
+            },
+            "valid-lifetime": config.valid_lifetime,
+            "renew-timer": config.renew_timer,
+            "rebind-timer": config.rebind_timer,
+            "subnet4": [
+                {
+                    "id": 1,
+                    "subnet": config.lan_network_cidr,
+                    "pools": [{"pool": f"{config.dhcp_pool_start} - {config.dhcp_pool_end}"}],
+                    "option-data": [
+                        {"name": "routers", "data": config.lan_ip},
+                        {"name": "domain-name-servers", "data": config.lan_ip},
+                        {"name": "domain-name", "data": config.domain},
+                    ],
+                }
+            ],
+        }
+    }
+    return json.dumps(document, indent=2) + "\n"
+
+
+def generate_all(config: StudioConfig) -> list[GeneratedFile]:
+    """Render every file the MVP emits, in install order."""
+    return [
+        GeneratedFile("named.conf.local", "bind-conf", generate_named_conf_local(config)),
+        GeneratedFile("named.conf.options", "bind-conf", generate_named_conf_options(config)),
+        GeneratedFile(
+            f"db.{config.domain}",
+            "bind-zone",
+            generate_forward_zone(config),
+            zone=config.domain,
+        ),
+        GeneratedFile(
+            config.reverse_file_stem,
+            "bind-zone",
+            generate_reverse_zone(config),
+            zone=config.reverse_zone,
+        ),
+        GeneratedFile("kea-dhcp4.conf", "kea-conf", generate_kea_dhcp4(config)),
+    ]
+
+
+def write_output(files: Iterable[GeneratedFile], output_dir: Path) -> list[Path]:
+    """Write the rendered files plus a manifest the validator can read."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    written: list[Path] = []
+    manifest_entries: list[dict[str, str]] = []
+    for generated in files:
+        path = output_dir / generated.name
+        path.write_text(generated.content, encoding="utf-8")
+        written.append(path)
+        entry = {"path": generated.name, "role": generated.role}
+        if generated.zone is not None:
+            entry["zone"] = generated.zone
+        manifest_entries.append(entry)
+
+    manifest_path = output_dir / MANIFEST_NAME
+    manifest = {"generated_by": "ISC Config Studio", "files": manifest_entries}
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    written.append(manifest_path)
+    return written

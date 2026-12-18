@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "isc-config-studio"
+version = "0.1.0"
+description = "Generate and validate ISC BIND 9 and Kea DHCP configuration files from the network-configs blueprints"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = []
+
+[project.scripts]
+isc-config-studio = "isc_config_studio.cli:main"
+
+[tool.setuptools]
+packages = ["isc_config_studio"]
