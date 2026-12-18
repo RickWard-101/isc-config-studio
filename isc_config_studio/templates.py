@@ -49,7 +49,7 @@ acl trusted {
 };
 
 options {
-    directory "/var/cache/bind";
+    directory "@@bind_cache_dir@@";
 
     // Security: only the local network may query or recurse
     allow-query { trusted; };

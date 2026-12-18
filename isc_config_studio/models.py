@@ -105,6 +105,7 @@ class StudioConfig:
 
     # -- BIND 9 ----------------------------------------------------------
     bind_dir: str = "/etc/bind"
+    bind_cache_dir: str = "/var/cache/bind"
     dns_mode: str = "forwarder"
     forwarders: list[str] = field(default_factory=lambda: ["1.1.1.1", "8.8.8.8"])
     listen_on: list[str] | None = None

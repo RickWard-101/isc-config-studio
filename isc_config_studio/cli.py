@@ -33,7 +33,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
             print(f"error: {problem}", file=sys.stderr)
         return 2
 
-    files = generate_all(config)
+    files = generate_all(config, layout=args.layout)
     if args.print_output or args.output is None:
         for generated in files:
             print(f"===== {generated.name} =====")
@@ -111,6 +111,13 @@ def _build_parser() -> argparse.ArgumentParser:
         dest="print_output",
         action="store_true",
         help="print the files even when --output is given",
+    )
+    generate.add_argument(
+        "--layout",
+        choices=("split", "single"),
+        default="split",
+        help="split: named.conf.local + named.conf.options (production); "
+        "single: one named.conf + zones.txt (validation harness)",
     )
     generate.set_defaults(func=_cmd_generate)
 

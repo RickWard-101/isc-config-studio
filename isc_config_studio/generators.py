@@ -96,6 +96,7 @@ def generate_named_conf_options(config: StudioConfig) -> str:
     return templates.render(
         templates.NAMED_CONF_OPTIONS,
         {
+            "bind_cache_dir": config.bind_cache_dir,
             "trusted_networks": _acl_lines(config),
             "listen_on": _listen_on(config),
             "dns_mode_block": _dns_mode_block(config),
@@ -151,11 +152,27 @@ def generate_kea_dhcp4(config: StudioConfig) -> str:
     return json.dumps(document, indent=2) + "\n"
 
 
-def generate_all(config: StudioConfig) -> list[GeneratedFile]:
-    """Render every file the MVP emits, in install order."""
-    return [
-        GeneratedFile("named.conf.local", "bind-conf", generate_named_conf_local(config)),
-        GeneratedFile("named.conf.options", "bind-conf", generate_named_conf_options(config)),
+def generate_named_conf(config: StudioConfig) -> str:
+    """One-file BIND config: options plus the local zone declarations."""
+    return generate_named_conf_options(config) + "\n" + generate_named_conf_local(config)
+
+
+def generate_zones_txt(config: StudioConfig) -> str:
+    """Zone index used by the validation harness: <zone_name> <zone_file>."""
+    return f"{config.domain} db.{config.domain}\n{config.reverse_zone} {config.reverse_file_stem}\n"
+
+
+def generate_all(config: StudioConfig, layout: str = "split") -> list[GeneratedFile]:
+    """Render every file the MVP emits, in install order.
+
+    ``split`` is the production layout (named.conf.local + named.conf.options);
+    ``single`` emits one named.conf plus zones.txt, the layout the validation
+    harness in ``isc-config-studio-validation`` expects.
+    """
+    if layout not in ("split", "single"):
+        raise ValueError(f"unknown layout {layout!r}")
+
+    zone_files = [
         GeneratedFile(
             f"db.{config.domain}",
             "bind-zone",
@@ -168,6 +185,19 @@ def generate_all(config: StudioConfig) -> list[GeneratedFile]:
             generate_reverse_zone(config),
             zone=config.reverse_zone,
         ),
+    ]
+    if layout == "single":
+        return [
+            GeneratedFile("named.conf", "bind-conf", generate_named_conf(config)),
+            *zone_files,
+            GeneratedFile("kea-dhcp4.conf", "kea-conf", generate_kea_dhcp4(config)),
+            GeneratedFile("zones.txt", "meta", generate_zones_txt(config)),
+        ]
+
+    return [
+        GeneratedFile("named.conf.local", "bind-conf", generate_named_conf_local(config)),
+        GeneratedFile("named.conf.options", "bind-conf", generate_named_conf_options(config)),
+        *zone_files,
         GeneratedFile("kea-dhcp4.conf", "kea-conf", generate_kea_dhcp4(config)),
     ]
 

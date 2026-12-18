@@ -33,6 +33,24 @@ class GeneratorTests(unittest.TestCase):
             ],
         )
 
+    def test_generate_all_single_layout(self):
+        files = generate_all(self.config, layout="single")
+        self.assertEqual(
+            [generated.name for generated in files],
+            ["named.conf", "db.example.com", "db.10.0.0", "kea-dhcp4.conf", "zones.txt"],
+        )
+        named_conf = files[0].content
+        self.assertIn("options {", named_conf)
+        self.assertIn('zone "example.com" IN {', named_conf)
+        self.assertEqual(
+            files[-1].content,
+            "example.com db.example.com\n0.0.10.in-addr.arpa db.10.0.0\n",
+        )
+
+    def test_generate_all_rejects_unknown_layout(self):
+        with self.assertRaises(ValueError):
+            generate_all(self.config, layout="fancy")
+
     def test_named_conf_local(self):
         text = generate_named_conf_local(self.config)
         self.assertIn('zone "example.com" IN {', text)
@@ -42,6 +60,7 @@ class GeneratorTests(unittest.TestCase):
 
     def test_named_conf_options_forwarder_mode(self):
         text = generate_named_conf_options(self.config)
+        self.assertIn('directory "/var/cache/bind";', text)
         self.assertIn("listen-on { 10.0.0.1; };", text)
         self.assertIn("allow-query { trusted; };", text)
         self.assertIn("10.0.0.0/24;", text)
