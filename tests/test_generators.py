@@ -98,6 +98,37 @@ class GeneratorTests(unittest.TestCase):
         self.assertIn("listen-on { 192.168.50.1; };", generate_named_conf_options(config))
         self.assertIn("192.168.50.0/24", generate_kea_dhcp4(config))
 
+    def test_options_use_trusted_and_listen_overrides(self):
+        config = StudioConfig(
+            listen_on=["10.0.0.1", "127.0.0.1"],
+            trusted_networks=["127.0.0.1", "10.0.0.0/24", "192.168.0.0/16"],
+        )
+        text = generate_named_conf_options(config)
+        self.assertIn("    listen-on { 10.0.0.1; 127.0.0.1; };", text)
+        self.assertIn("    192.168.0.0/16;", text)
+
+    def test_forward_and_reverse_zones_use_their_own_soa(self):
+        config = StudioConfig()
+        config.forward_soa.serial = 11
+        config.reverse_soa.serial = 22
+        config.reverse_soa.ttl = 300
+        forward = generate_forward_zone(config)
+        reverse = generate_reverse_zone(config)
+        self.assertIn("$TTL    604800", forward)
+        self.assertIn("$TTL    300", reverse)
+        self.assertIn("11        ; Serial number", forward)
+        self.assertIn("22        ; Serial number", reverse)
+
+    def test_apex_and_nameserver_ip_overrides(self):
+        config = StudioConfig(apex_ip="10.0.0.5", nameserver_ips=["10.0.0.1", "10.0.0.2"])
+        text = generate_forward_zone(config)
+        self.assertIn("@       IN      A       10.0.0.5", text)
+        self.assertIn("ns2     IN      A       10.0.0.2", text)
+
+    def test_kea_subnet_id(self):
+        document = json.loads(generate_kea_dhcp4(StudioConfig(subnet_id=7)))
+        self.assertEqual(document["Dhcp4"]["subnet4"][0]["id"], 7)
+
     def test_write_output_writes_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "out"

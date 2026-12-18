@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Iterable
 
 from . import templates
-from .models import StudioConfig
+from .models import SoaSettings, StudioConfig
 
 MANIFEST_NAME = "manifest.json"
 
@@ -26,9 +26,9 @@ class GeneratedFile:
 def _forward_records(config: StudioConfig) -> str:
     lines = [f"@       IN      NS      {nameserver}.{config.domain}." for nameserver in config.nameservers]
     lines.append(";")
-    for nameserver in config.nameservers:
-        lines.append(f"{nameserver:<7} IN      A       {config.lan_ip}")
-    lines.append(f"@       IN      A       {config.lan_ip}")
+    for nameserver, address in zip(config.nameservers, config.effective_nameserver_ips):
+        lines.append(f"{nameserver:<7} IN      A       {address}")
+    lines.append(f"@       IN      A       {config.effective_apex_ip}")
     for host in config.hosts:
         lines.append(f"{host.name:<7} IN      A       {host.ip}")
     return "\n".join(lines) + "\n"
@@ -60,15 +60,23 @@ def _pad(value: int) -> str:
     return f"{value:<10}"
 
 
-def _zone_context(config: StudioConfig) -> dict[str, object]:
+def _acl_lines(config: StudioConfig) -> str:
+    return "\n".join(f"    {network};" for network in config.effective_trusted_networks)
+
+
+def _listen_on(config: StudioConfig) -> str:
+    return " ".join(f"{address};" for address in config.effective_listen_on)
+
+
+def _zone_context(config: StudioConfig, soa: SoaSettings) -> dict[str, object]:
     return {
         "domain": config.domain,
         "primary_ns": f"{config.nameservers[0]}.{config.domain}.",
-        "serial": _pad(config.serial),
-        "refresh": _pad(config.refresh),
-        "retry": _pad(config.retry),
-        "expire": _pad(config.expire),
-        "minimum": _pad(config.minimum),
+        "serial": _pad(soa.serial),
+        "refresh": _pad(soa.refresh),
+        "retry": _pad(soa.retry),
+        "expire": _pad(soa.expire),
+        "minimum": _pad(soa.minimum),
     }
 
 
@@ -88,24 +96,24 @@ def generate_named_conf_options(config: StudioConfig) -> str:
     return templates.render(
         templates.NAMED_CONF_OPTIONS,
         {
-            "lan_network": config.lan_network_cidr,
-            "lan_ip": config.lan_ip,
+            "trusted_networks": _acl_lines(config),
+            "listen_on": _listen_on(config),
             "dns_mode_block": _dns_mode_block(config),
         },
     )
 
 
 def generate_forward_zone(config: StudioConfig) -> str:
-    context = _zone_context(config)
-    context.update({"ttl": config.ttl, "records": _forward_records(config)})
+    context = _zone_context(config, config.forward_soa)
+    context.update({"ttl": config.forward_soa.ttl, "records": _forward_records(config)})
     return templates.render(templates.FORWARD_ZONE, context)
 
 
 def generate_reverse_zone(config: StudioConfig) -> str:
-    context = _zone_context(config)
+    context = _zone_context(config, config.reverse_soa)
     context.update(
         {
-            "reverse_ttl": config.reverse_ttl,
+            "reverse_ttl": config.reverse_soa.ttl,
             "lan_network": config.lan_network_cidr,
             "records": _reverse_records(config),
         }
@@ -128,7 +136,7 @@ def generate_kea_dhcp4(config: StudioConfig) -> str:
             "rebind-timer": config.rebind_timer,
             "subnet4": [
                 {
-                    "id": 1,
+                    "id": config.subnet_id,
                     "subnet": config.lan_network_cidr,
                     "pools": [{"pool": f"{config.dhcp_pool_start} - {config.dhcp_pool_end}"}],
                     "option-data": [

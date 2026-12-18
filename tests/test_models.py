@@ -72,6 +72,65 @@ class StudioConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             StudioConfig.from_dict({"domian": "example.com"})
 
+    def test_forward_and_reverse_soa_are_separate(self):
+        config = StudioConfig()
+        config.reverse_soa.serial = 42
+        self.assertEqual(config.forward_soa.serial, 1)
+        self.assertEqual(config.reverse_soa.serial, 42)
+
+    def test_soa_settings_from_dict(self):
+        config = StudioConfig.from_dict(
+            {"forward_soa": {"ttl": 300}, "reverse_soa": {"serial": 7}}
+        )
+        self.assertEqual(config.forward_soa.ttl, 300)
+        self.assertEqual(config.forward_soa.refresh, 86400)
+        self.assertEqual(config.reverse_soa.serial, 7)
+
+    def test_from_dict_rejects_unknown_soa_key(self):
+        with self.assertRaises(ConfigError):
+            StudioConfig.from_dict({"forward_soa": {"tttl": 300}})
+
+    def test_effective_values_default(self):
+        config = StudioConfig()
+        self.assertEqual(config.effective_listen_on, ["10.0.0.1"])
+        self.assertEqual(config.effective_trusted_networks, ["127.0.0.1", "10.0.0.0/24"])
+        self.assertEqual(config.effective_apex_ip, "10.0.0.1")
+        self.assertEqual(config.effective_nameserver_ips, ["10.0.0.1", "10.0.0.1"])
+
+    def test_effective_values_override(self):
+        config = StudioConfig(
+            listen_on=["10.0.0.1", "127.0.0.1"],
+            trusted_networks=["192.168.0.0/16"],
+            apex_ip="10.0.0.5",
+            nameserver_ips=["10.0.0.1", "10.0.0.53"],
+        )
+        self.assertEqual(config.effective_listen_on, ["10.0.0.1", "127.0.0.1"])
+        self.assertEqual(config.effective_trusted_networks, ["192.168.0.0/16"])
+        self.assertEqual(config.effective_apex_ip, "10.0.0.5")
+        self.assertEqual(config.effective_nameserver_ips, ["10.0.0.1", "10.0.0.53"])
+
+    def test_reverse_records_include_nameserver_ips(self):
+        config = StudioConfig(nameserver_ips=["10.0.0.1", "10.0.0.53"])
+        self.assertEqual(
+            config.reverse_records(),
+            [("1", "example.com."), ("53", "ns2.example.com."), ("2", "www.example.com.")],
+        )
+
+    def test_validate_reports_new_field_errors(self):
+        config = StudioConfig(
+            trusted_networks=["10.0.0.0/33"],
+            listen_on=["not-an-ip"],
+            soa_admin="bad admin!",
+            nameserver_ips=["10.0.0.1"],
+            subnet_id=0,
+        )
+        problems = config.validate()
+        self.assertTrue(any("trusted network" in problem for problem in problems))
+        self.assertTrue(any("listen_on" in problem for problem in problems))
+        self.assertTrue(any("soa_admin" in problem for problem in problems))
+        self.assertTrue(any("one address per nameserver" in problem for problem in problems))
+        self.assertTrue(any("subnet_id" in problem for problem in problems))
+
 
 if __name__ == "__main__":
     unittest.main()
