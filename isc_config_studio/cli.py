@@ -153,7 +153,7 @@ def _build_parser() -> argparse.ArgumentParser:
     example = subparsers.add_parser("example", help="print the example settings JSON")
     example.set_defaults(func=_cmd_example)
 
-    gui = subparsers.add_parser("gui", help="launch the GUI (not implemented in the MVP)")
+    gui = subparsers.add_parser("gui", help="launch the Tkinter GUI")
     gui.set_defaults(func=_cmd_gui)
 
     return parser

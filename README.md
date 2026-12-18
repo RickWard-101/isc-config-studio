@@ -45,6 +45,7 @@ reverse zone files and `kea-dhcp4.conf`, plus a `manifest.json` that
 and `kea-dhcp4 -t` (checks are skipped when those tools are not installed).
 
 Install the `isc-config-studio` command with `pip install -e .`.
+Launch the GUI with `python3 -m isc_config_studio gui` (needs `python3-tk`).
 Run the tests with `python3 -m unittest discover -s tests`.
 
 ## Built with
