@@ -7,7 +7,7 @@ from unittest import mock
 
 from isc_config_studio import validators
 from isc_config_studio.generators import generate_all, write_output
-from isc_config_studio.models import StudioConfig
+from isc_config_studio.models import ConfigError, StudioConfig
 from isc_config_studio.validators import (
     ERROR,
     OK,
@@ -96,6 +96,23 @@ class ValidatorTests(unittest.TestCase):
             (output / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             with self.assertRaises(ValueError):
                 validate_directory(output)
+
+    def test_validate_directory_rejects_bad_manifest_structure(self):
+        payloads = [
+            "[]",
+            json.dumps({"files": "nope"}),
+            json.dumps({"files": ["nope"]}),
+            json.dumps({"files": [{"path": "x.conf", "role": "mystery"}]}),
+            json.dumps({"files": [{"role": "bind-conf"}]}),
+            json.dumps({"files": [{"path": "db.example.com", "role": "bind-zone"}]}),
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "out"
+                output.mkdir()
+                (output / "manifest.json").write_text(payload, encoding="utf-8")
+                with self.assertRaises(ConfigError):
+                    validate_directory(output)
 
     def test_validate_directory_without_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:

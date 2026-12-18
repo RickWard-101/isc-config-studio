@@ -35,6 +35,6 @@ jobs:
         run: |
           export PATH="/usr/sbin:$PATH"
           mkdir -p out
-          printf '{"bind_dir": "%s/out", "bind_cache_dir": "/tmp", "lan_interface": "lo"}\n' "$PWD" > settings.json
+          printf '{"bind_dir": "%s/out", "bind_cache_dir": "/tmp", "lan_interface": "lo", "lease_database": "/tmp/kea-leases4.csv"}\n' "$PWD" > settings.json
           python -m isc_config_studio generate --layout single --config settings.json --output out
           python -m isc_config_studio validate --require-tools --dir out

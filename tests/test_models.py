@@ -1,6 +1,6 @@
 import unittest
 
-from isc_config_studio.models import ConfigError, HostRecord, StudioConfig
+from isc_config_studio.models import ConfigError, HostRecord, SoaSettings, StudioConfig
 
 
 class StudioConfigTests(unittest.TestCase):
@@ -175,6 +175,19 @@ class StudioConfigTests(unittest.TestCase):
         self.assertTrue(any("renew_timer" in problem for problem in problems))
         problems = StudioConfig(rebind_timer=5000).validate()
         self.assertTrue(any("rebind_timer" in problem for problem in problems))
+
+    def test_soa_timer_sanity(self):
+        problems = StudioConfig(forward_soa=SoaSettings(refresh=1, retry=999999)).validate()
+        self.assertTrue(any("retry" in problem for problem in problems))
+        problems = StudioConfig(reverse_soa=SoaSettings(expire=1000)).validate()
+        self.assertTrue(any("expire" in problem for problem in problems))
+        problems = StudioConfig(forward_soa=SoaSettings(serial=2**32)).validate()
+        self.assertTrue(any("32 bits" in problem for problem in problems))
+
+    def test_lease_type_is_restricted_to_memfile(self):
+        self.assertEqual(StudioConfig().validate(), [])
+        problems = StudioConfig(lease_type="mysql").validate()
+        self.assertTrue(any("lease_type" in problem for problem in problems))
 
     def test_gateway_and_dns_default_to_lan_ip(self):
         config = StudioConfig()

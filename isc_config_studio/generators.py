@@ -82,6 +82,7 @@ def _zone_context(config: StudioConfig, soa: SoaSettings) -> dict[str, object]:
     return {
         "domain": config.domain,
         "primary_ns": f"{config.nameservers[0]}.{config.domain}.",
+        "soa_admin": f"{config.soa_admin}.{config.domain}.",
         "serial": _pad(soa.serial),
         "refresh": _pad(soa.refresh),
         "retry": _pad(soa.retry),

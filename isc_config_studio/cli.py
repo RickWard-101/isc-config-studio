@@ -70,6 +70,9 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             print(f"OK   {result.tool}: {result.target}")
 
     print(f"{len(results)} checks, {failed} failed, {skipped} skipped")
+    if args.require_tools and not results:
+        print("error: the manifest lists no files to validate", file=sys.stderr)
+        return 1
     if args.require_tools and skipped:
         print(
             "error: --require-tools was given but some validators are missing",

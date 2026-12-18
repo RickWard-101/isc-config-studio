@@ -167,10 +167,21 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(options["routers"], "10.0.0.254")
         self.assertEqual(options["domain-name-servers"], "10.0.0.53")
 
-    def test_kea_lease_type(self):
-        document = json.loads(generate_kea_dhcp4(StudioConfig(lease_type="mysql")))
-        lease = document["Dhcp4"]["lease-database"]
-        self.assertEqual(lease, {"type": "mysql"})
+    def test_kea_lease_database_is_memfile(self):
+        document = json.loads(generate_kea_dhcp4(StudioConfig()))
+        self.assertEqual(
+            document["Dhcp4"]["lease-database"],
+            {"type": "memfile", "persist": True, "name": "/var/lib/kea/kea-leases4.csv"},
+        )
+
+    def test_soa_admin_is_used_in_both_zones(self):
+        config = StudioConfig(soa_admin="hostmaster")
+        self.assertIn(
+            "ns1.example.com. hostmaster.example.com. (", generate_forward_zone(config)
+        )
+        self.assertIn(
+            "ns1.example.com. hostmaster.example.com. (", generate_reverse_zone(config)
+        )
 
     def test_allow_transfer_block(self):
         text = generate_named_conf_local(StudioConfig(allow_transfer=["192.168.122.122"]))

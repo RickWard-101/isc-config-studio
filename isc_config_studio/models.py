@@ -95,8 +95,17 @@ class SoaSettings:
     def validate(self, label: str) -> list[str]:
         errors = []
         for name in ("ttl", "serial", "refresh", "retry", "expire", "minimum"):
-            if not _is_positive_int(getattr(self, name)):
+            value = getattr(self, name)
+            if not _is_positive_int(value):
                 errors.append(f"{label}.{name} must be a positive integer")
+            elif value > 2**32 - 1:
+                errors.append(f"{label}.{name} must fit in 32 bits")
+        if errors:
+            return errors
+        if self.retry >= self.refresh:
+            errors.append(f"{label}.retry must be less than {label}.refresh")
+        if self.refresh + self.retry >= self.expire:
+            errors.append(f"{label}.expire must be greater than refresh + retry")
         return errors
 
 
@@ -364,8 +373,10 @@ class StudioConfig:
             if self.rebind_timer > self.valid_lifetime:
                 errors.append("rebind_timer must not be greater than valid_lifetime")
 
-        if self.lease_type not in ("memfile", "mysql", "postgresql"):
-            errors.append(f"lease_type {self.lease_type!r} must be memfile, mysql or postgresql")
+        if self.lease_type != "memfile":
+            errors.append(
+                f"lease_type {self.lease_type!r} is not supported yet (only memfile)"
+            )
 
         if not isinstance(self.subnet_id, int) or isinstance(self.subnet_id, bool) or self.subnet_id <= 0:
             errors.append("subnet_id must be a positive integer")

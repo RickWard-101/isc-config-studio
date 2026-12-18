@@ -11,9 +11,11 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from .models import ConfigError
 from .paths import safe_child
 
 OK = "ok"
@@ -21,6 +23,8 @@ ERROR = "error"
 SKIPPED = "skipped"
 
 CHECK_TIMEOUT = 60  # seconds
+
+KNOWN_ROLES = frozenset({"bind-main", "bind-conf", "bind-zone", "kea-conf", "meta"})
 
 
 @dataclass(frozen=True)
@@ -98,15 +102,30 @@ def validate_directory(directory: Path) -> list[CheckResult]:
     if not manifest_path.exists():
         raise FileNotFoundError(f"{manifest_path} not found - generate the configs first")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(manifest, Mapping):
+        raise ConfigError(f"{manifest_path} must contain a JSON object")
+    entries = manifest.get("files", [])
+    if not isinstance(entries, list):
+        raise ConfigError(f"{manifest_path}: 'files' must be a list")
 
     results: list[CheckResult] = []
-    for entry in manifest.get("files", []):
-        path = safe_child(directory, entry["path"])
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            raise ConfigError(f"{manifest_path}: every entry must be an object, got {entry!r}")
+        name = entry.get("path")
+        if not isinstance(name, str):
+            raise ConfigError(f"{manifest_path}: entry {entry!r} has no string path")
         role = entry.get("role")
+        if role not in KNOWN_ROLES:
+            raise ConfigError(f"{manifest_path}: unknown role {role!r} for {name}")
+        path = safe_child(directory, name)
         if role in ("bind-main", "bind-conf"):
             results.append(check_bind_conf(path))
         elif role == "bind-zone":
-            results.append(check_zone(entry["zone"], path))
+            zone = entry.get("zone")
+            if not isinstance(zone, str):
+                raise ConfigError(f"{manifest_path}: zone entry {name} has no zone name")
+            results.append(check_zone(zone, path))
         elif role == "kea-conf":
             results.append(check_kea(path))
     return results

@@ -42,6 +42,17 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("--require-tools", stderr)
 
+    def test_validate_require_tools_fails_on_empty_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "out"
+            output.mkdir()
+            (output / "manifest.json").write_text(json.dumps({"files": []}), encoding="utf-8")
+            code, _, stderr = self._run(
+                ["validate", "--dir", str(output), "--require-tools"]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("no files", stderr)
+
     def test_generate_single_layout_writes_zones_txt(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "out"
