@@ -1,3 +1,4 @@
+import json
 import subprocess
 import tempfile
 import unittest
@@ -56,8 +57,23 @@ class ValidatorTests(unittest.TestCase):
             result = check_kea(Path("kea-dhcp4.conf"))
         self.assertEqual(result.status, OK)
         run.assert_called_once_with(
-            ["kea-dhcp4", "-t", "kea-dhcp4.conf"], capture_output=True, text=True, check=False
+            ["kea-dhcp4", "-t", "kea-dhcp4.conf"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=validators.CHECK_TIMEOUT,
         )
+
+    def test_timeout_is_reported_as_error(self):
+        with mock.patch.object(validators.shutil, "which", return_value="/usr/bin/named-checkconf"), \
+                mock.patch.object(
+                    validators.subprocess,
+                    "run",
+                    side_effect=subprocess.TimeoutExpired(cmd="named-checkconf", timeout=1),
+                ):
+            result = check_bind_conf(Path("named.conf"))
+        self.assertEqual(result.status, ERROR)
+        self.assertIn("timed out", result.detail)
 
     def test_validate_directory_reads_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -66,11 +82,20 @@ class ValidatorTests(unittest.TestCase):
             with mock.patch.object(validators.shutil, "which", return_value=None):
                 results = validate_directory(output)
 
-        self.assertEqual(len(results), 5)
+        self.assertEqual(len(results), 6)
         self.assertTrue(all(result.status == SKIPPED for result in results))
         zone_targets = [result.target for result in results if result.tool == "named-checkzone"]
         self.assertTrue(any("example.com" in target for target in zone_targets))
         self.assertTrue(any("in-addr.arpa" in target for target in zone_targets))
+
+    def test_validate_directory_rejects_escaping_manifest_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "out"
+            output.mkdir()
+            manifest = {"files": [{"path": "../outside.conf", "role": "bind-conf"}]}
+            (output / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                validate_directory(output)
 
     def test_validate_directory_without_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:

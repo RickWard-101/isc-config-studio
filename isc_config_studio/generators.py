@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Iterable
 
 from . import templates
-from .models import SoaSettings, StudioConfig
+from .models import ConfigError, SoaSettings, StudioConfig
+from .paths import safe_child
 
 MANIFEST_NAME = "manifest.json"
 
@@ -18,7 +19,7 @@ class GeneratedFile:
     """One rendered config file."""
 
     name: str
-    role: str  # "bind-conf" | "bind-zone" | "kea-conf"
+    role: str  # "bind-main" | "bind-conf" | "bind-zone" | "kea-conf" | "meta"
     content: str
     zone: str | None = None
 
@@ -37,8 +38,8 @@ def _forward_records(config: StudioConfig) -> str:
 def _reverse_records(config: StudioConfig) -> str:
     lines = [f"@       IN      NS      {nameserver}.{config.domain}." for nameserver in config.nameservers]
     lines.append(";")
-    for octet, target in config.reverse_records():
-        lines.append(f"{octet:<7} IN      PTR     {target}")
+    for owner, target in config.reverse_records():
+        lines.append(f"{owner:<7} IN      PTR     {target}")
     return "\n".join(lines) + "\n"
 
 
@@ -55,11 +56,6 @@ def _dns_mode_block(config: StudioConfig) -> str:
     )
 
 
-def _pad(value: int) -> str:
-    """Left-align SOA numbers so their comments line up."""
-    return f"{value:<10}"
-
-
 def _acl_lines(config: StudioConfig) -> str:
     return "\n".join(f"    {network};" for network in config.effective_trusted_networks)
 
@@ -68,7 +64,21 @@ def _listen_on(config: StudioConfig) -> str:
     return " ".join(f"{address};" for address in config.effective_listen_on)
 
 
+def _allow_transfer(config: StudioConfig) -> str:
+    if not config.allow_transfer:
+        return ""
+    addresses = "\n".join(f"        {address};" for address in config.allow_transfer)
+    return f"    allow-transfer {{\n{addresses}\n    }};\n"
+
+
+def _pad(value: int) -> str:
+    """Left-align SOA numbers so their comments line up."""
+    return f"{value:<10}"
+
+
 def _zone_context(config: StudioConfig, soa: SoaSettings) -> dict[str, object]:
+    if not config.nameservers:
+        raise ConfigError("at least one nameserver is required to render the zone files")
     return {
         "domain": config.domain,
         "primary_ns": f"{config.nameservers[0]}.{config.domain}.",
@@ -80,6 +90,11 @@ def _zone_context(config: StudioConfig, soa: SoaSettings) -> dict[str, object]:
     }
 
 
+def generate_named_conf_main(config: StudioConfig) -> str:
+    """The main BIND config that includes the two fragments."""
+    return templates.render(templates.NAMED_CONF_MAIN, {"bind_dir": config.bind_dir})
+
+
 def generate_named_conf_local(config: StudioConfig) -> str:
     return templates.render(
         templates.NAMED_CONF_LOCAL,
@@ -88,6 +103,7 @@ def generate_named_conf_local(config: StudioConfig) -> str:
             "forward_zone_file": config.forward_zone_file,
             "reverse_zone": config.reverse_zone,
             "reverse_zone_file": config.reverse_zone_file,
+            "allow_transfer": _allow_transfer(config),
         },
     )
 
@@ -102,6 +118,11 @@ def generate_named_conf_options(config: StudioConfig) -> str:
             "dns_mode_block": _dns_mode_block(config),
         },
     )
+
+
+def generate_named_conf(config: StudioConfig) -> str:
+    """One-file BIND config: options plus the local zone declarations."""
+    return generate_named_conf_options(config) + "\n" + generate_named_conf_local(config)
 
 
 def generate_forward_zone(config: StudioConfig) -> str:
@@ -124,14 +145,14 @@ def generate_reverse_zone(config: StudioConfig) -> str:
 
 def generate_kea_dhcp4(config: StudioConfig) -> str:
     """The Kea JSON block from the ISC Kea DHCP blueprint, with placeholders filled."""
+    lease_database: dict[str, object] = {"type": config.lease_type}
+    if config.lease_type == "memfile":
+        lease_database.update({"persist": True, "name": config.lease_database})
+
     document = {
         "Dhcp4": {
             "interfaces-config": {"interfaces": [config.lan_interface]},
-            "lease-database": {
-                "type": "memfile",
-                "persist": True,
-                "name": config.lease_database,
-            },
+            "lease-database": lease_database,
             "valid-lifetime": config.valid_lifetime,
             "renew-timer": config.renew_timer,
             "rebind-timer": config.rebind_timer,
@@ -141,8 +162,8 @@ def generate_kea_dhcp4(config: StudioConfig) -> str:
                     "subnet": config.lan_network_cidr,
                     "pools": [{"pool": f"{config.dhcp_pool_start} - {config.dhcp_pool_end}"}],
                     "option-data": [
-                        {"name": "routers", "data": config.lan_ip},
-                        {"name": "domain-name-servers", "data": config.lan_ip},
+                        {"name": "routers", "data": config.effective_gateway_ip},
+                        {"name": "domain-name-servers", "data": config.effective_dns_server_ip},
                         {"name": "domain-name", "data": config.domain},
                     ],
                 }
@@ -150,11 +171,6 @@ def generate_kea_dhcp4(config: StudioConfig) -> str:
         }
     }
     return json.dumps(document, indent=2) + "\n"
-
-
-def generate_named_conf(config: StudioConfig) -> str:
-    """One-file BIND config: options plus the local zone declarations."""
-    return generate_named_conf_options(config) + "\n" + generate_named_conf_local(config)
 
 
 def generate_zones_txt(config: StudioConfig) -> str:
@@ -165,9 +181,9 @@ def generate_zones_txt(config: StudioConfig) -> str:
 def generate_all(config: StudioConfig, layout: str = "split") -> list[GeneratedFile]:
     """Render every file the MVP emits, in install order.
 
-    ``split`` is the production layout (named.conf.local + named.conf.options);
-    ``single`` emits one named.conf plus zones.txt, the layout the validation
-    harness in ``isc-config-studio-validation`` expects.
+    ``split`` is the production layout (named.conf + named.conf.local +
+    named.conf.options); ``single`` emits one named.conf plus zones.txt, the
+    layout the validation harness in ``isc-config-studio-validation`` expects.
     """
     if layout not in ("split", "single"):
         raise ValueError(f"unknown layout {layout!r}")
@@ -195,6 +211,7 @@ def generate_all(config: StudioConfig, layout: str = "split") -> list[GeneratedF
         ]
 
     return [
+        GeneratedFile("named.conf", "bind-main", generate_named_conf_main(config)),
         GeneratedFile("named.conf.local", "bind-conf", generate_named_conf_local(config)),
         GeneratedFile("named.conf.options", "bind-conf", generate_named_conf_options(config)),
         *zone_files,
@@ -210,7 +227,7 @@ def write_output(files: Iterable[GeneratedFile], output_dir: Path) -> list[Path]
     written: list[Path] = []
     manifest_entries: list[dict[str, str]] = []
     for generated in files:
-        path = output_dir / generated.name
+        path = safe_child(output_dir, generated.name)
         path.write_text(generated.content, encoding="utf-8")
         written.append(path)
         entry = {"path": generated.name, "role": generated.role}

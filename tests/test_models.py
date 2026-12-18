@@ -116,6 +116,17 @@ class StudioConfigTests(unittest.TestCase):
             [("1", "example.com."), ("53", "ns2.example.com."), ("2", "www.example.com.")],
         )
 
+    def test_reverse_records_keep_host_octets_for_short_prefixes(self):
+        config = StudioConfig(
+            lan_ip="192.168.1.1",
+            lan_prefix=16,
+            hosts=[HostRecord("one", "192.168.1.2"), HostRecord("two", "192.168.2.2")],
+        )
+        self.assertEqual(
+            config.reverse_records(),
+            [("1.1", "example.com."), ("2.1", "one.example.com."), ("2.2", "two.example.com.")],
+        )
+
     def test_validate_reports_new_field_errors(self):
         config = StudioConfig(
             trusted_networks=["10.0.0.0/33"],
@@ -130,6 +141,53 @@ class StudioConfigTests(unittest.TestCase):
         self.assertTrue(any("soa_admin" in problem for problem in problems))
         self.assertTrue(any("one address per nameserver" in problem for problem in problems))
         self.assertTrue(any("subnet_id" in problem for problem in problems))
+
+    def test_from_dict_rejects_wrong_types(self):
+        payloads = [
+            {"forward_soa": {"ttl": "604800"}},
+            {"nameservers": "ns1"},
+            {"hosts": [{"name": "www"}]},
+            {"lan_prefix": "24"},
+            {"wan_ip": 42},
+            {"trusted_networks": [10]},
+        ]
+        for payload in payloads:
+            with self.subTest(payload=payload):
+                with self.assertRaises(ConfigError):
+                    StudioConfig.from_dict(payload)
+
+    def test_bind_paths_must_be_safe(self):
+        unsafe = [
+            '/etc/bind"; }; zone "evil',
+            "/etc/bind\nzone evil",
+            "/etc/../bind",
+            "relative/path",
+        ]
+        for value in unsafe:
+            with self.subTest(value=value):
+                problems = StudioConfig(bind_dir=value).validate()
+                self.assertTrue(any("bind_dir" in problem for problem in problems))
+        problems = StudioConfig(bind_cache_dir="/tmp/../etc").validate()
+        self.assertTrue(any("bind_cache_dir" in problem for problem in problems))
+
+    def test_timer_relationships(self):
+        problems = StudioConfig(renew_timer=3000, rebind_timer=2000).validate()
+        self.assertTrue(any("renew_timer" in problem for problem in problems))
+        problems = StudioConfig(rebind_timer=5000).validate()
+        self.assertTrue(any("rebind_timer" in problem for problem in problems))
+
+    def test_gateway_and_dns_default_to_lan_ip(self):
+        config = StudioConfig()
+        self.assertEqual(config.effective_gateway_ip, "10.0.0.1")
+        self.assertEqual(config.effective_dns_server_ip, "10.0.0.1")
+        config = StudioConfig(gateway_ip="10.0.0.254", dns_server_ip="10.0.0.53")
+        self.assertEqual(config.effective_gateway_ip, "10.0.0.254")
+        self.assertEqual(config.effective_dns_server_ip, "10.0.0.53")
+
+    def test_allow_transfer_entries_are_checked(self):
+        self.assertEqual(StudioConfig(allow_transfer=["192.168.122.122"]).validate(), [])
+        problems = StudioConfig(allow_transfer=["not-an-ip"]).validate()
+        self.assertTrue(any("allow_transfer" in problem for problem in problems))
 
 
 if __name__ == "__main__":

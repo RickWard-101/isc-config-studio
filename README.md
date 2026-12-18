@@ -33,6 +33,7 @@ From the repo root (Python 3.10+, no dependencies):
 
 ```bash
 python3 -m isc_config_studio generate --output out/     # example network
+python3 -m isc_config_studio generate --layout single --output out/  # one named.conf + zones.txt
 python3 -m isc_config_studio generate --config my.json --output out/
 python3 -m isc_config_studio validate --dir out/
 python3 -m isc_config_studio example > my.json          # every setting with defaults

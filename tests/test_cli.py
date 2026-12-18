@@ -23,13 +23,34 @@ class CliTests(unittest.TestCase):
             output = Path(tmp) / "out"
             code, stdout, _ = self._run(["generate", "--output", str(output)])
             self.assertEqual(code, 0)
-            self.assertIn("Wrote 5 config files", stdout)
+            self.assertIn("Wrote 6 config files", stdout)
             self.assertTrue((output / "kea-dhcp4.conf").exists())
 
             with mock.patch.object(validators.shutil, "which", return_value=None):
                 code, stdout, _ = self._run(["validate", "--dir", str(output)])
             self.assertEqual(code, 0)
-            self.assertIn("5 checks, 0 failed, 5 skipped", stdout)
+            self.assertIn("6 checks, 0 failed, 6 skipped", stdout)
+
+    def test_validate_require_tools_fails_when_tools_are_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "out"
+            self._run(["generate", "--output", str(output)])
+            with mock.patch.object(validators.shutil, "which", return_value=None):
+                code, _, stderr = self._run(
+                    ["validate", "--dir", str(output), "--require-tools"]
+                )
+        self.assertEqual(code, 1)
+        self.assertIn("--require-tools", stderr)
+
+    def test_generate_single_layout_writes_zones_txt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "out"
+            code, _, _ = self._run(
+                ["generate", "--layout", "single", "--output", str(output)]
+            )
+            self.assertEqual(code, 0)
+            self.assertTrue((output / "named.conf").exists())
+            self.assertTrue((output / "zones.txt").exists())
 
     def test_generate_prints_to_stdout_without_output(self):
         code, stdout, _ = self._run(["generate"])

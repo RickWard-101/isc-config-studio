@@ -2,7 +2,8 @@
 
 ``named-checkconf``, ``named-checkzone`` and ``kea-dhcp4`` are not Python
 dependencies, so a missing tool is reported as ``skipped`` instead of an
-error.  Install ``bind9utils`` and ``kea-dhcp4-server`` to run them for real.
+error.  Install ``bind9utils`` and ``kea-dhcp4-server`` to run them for real,
+and use the CLI's ``--require-tools`` flag to turn a skip into a failure.
 """
 
 from __future__ import annotations
@@ -13,9 +14,13 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from .paths import safe_child
+
 OK = "ok"
 ERROR = "error"
 SKIPPED = "skipped"
+
+CHECK_TIMEOUT = 60  # seconds
 
 
 @dataclass(frozen=True)
@@ -31,52 +36,59 @@ class CheckResult:
     def failed(self) -> bool:
         return self.status == ERROR
 
+    @property
+    def skipped(self) -> bool:
+        return self.status == SKIPPED
+
 
 def _run(command: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(command, capture_output=True, text=True, check=False)
+    return subprocess.run(
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=CHECK_TIMEOUT,
+    )
 
 
-def _missing(tool: str) -> str | None:
-    if shutil.which(tool):
-        return None
-    return f"{tool} is not installed"
+def _execute(
+    tool: str,
+    target: str,
+    command: list[str],
+    *,
+    prefer_stdout: bool = False,
+) -> CheckResult:
+    if not shutil.which(tool):
+        return CheckResult(tool, target, SKIPPED, f"{tool} is not installed")
+    try:
+        result = _run(command)
+    except subprocess.TimeoutExpired:
+        return CheckResult(tool, target, ERROR, f"timed out after {CHECK_TIMEOUT}s")
+    except OSError as exc:
+        return CheckResult(tool, target, ERROR, str(exc))
+    if prefer_stdout:
+        detail = (result.stdout or result.stderr).strip()
+    else:
+        detail = (result.stderr or result.stdout).strip()
+    status = OK if result.returncode == 0 else ERROR
+    return CheckResult(tool, target, status, detail)
 
 
 def check_bind_conf(path: Path) -> CheckResult:
-    tool = "named-checkconf"
-    missing = _missing(tool)
-    if missing:
-        return CheckResult(tool, str(path), SKIPPED, missing)
-    result = _run([tool, str(path)])
-    detail = (result.stderr or result.stdout).strip()
-    if result.returncode == 0:
-        return CheckResult(tool, str(path), OK, detail)
-    return CheckResult(tool, str(path), ERROR, detail)
+    return _execute("named-checkconf", str(path), ["named-checkconf", str(path)])
 
 
 def check_zone(zone: str, path: Path) -> CheckResult:
-    tool = "named-checkzone"
-    target = f"{zone} {path}"
-    missing = _missing(tool)
-    if missing:
-        return CheckResult(tool, target, SKIPPED, missing)
-    result = _run([tool, zone, str(path)])
-    detail = (result.stdout or result.stderr).strip()
-    if result.returncode == 0:
-        return CheckResult(tool, target, OK, detail)
-    return CheckResult(tool, target, ERROR, detail)
+    return _execute(
+        "named-checkzone",
+        f"{zone} {path}",
+        ["named-checkzone", zone, str(path)],
+        prefer_stdout=True,
+    )
 
 
 def check_kea(path: Path) -> CheckResult:
-    tool = "kea-dhcp4"
-    missing = _missing(tool)
-    if missing:
-        return CheckResult(tool, str(path), SKIPPED, missing)
-    result = _run([tool, "-t", str(path)])
-    detail = (result.stderr or result.stdout).strip()
-    if result.returncode == 0:
-        return CheckResult(tool, str(path), OK, detail)
-    return CheckResult(tool, str(path), ERROR, detail)
+    return _execute("kea-dhcp4", str(path), ["kea-dhcp4", "-t", str(path)])
 
 
 def validate_directory(directory: Path) -> list[CheckResult]:
@@ -89,9 +101,9 @@ def validate_directory(directory: Path) -> list[CheckResult]:
 
     results: list[CheckResult] = []
     for entry in manifest.get("files", []):
-        path = directory / entry["path"]
+        path = safe_child(directory, entry["path"])
         role = entry.get("role")
-        if role == "bind-conf":
+        if role in ("bind-main", "bind-conf"):
             results.append(check_bind_conf(path))
         elif role == "bind-zone":
             results.append(check_zone(entry["zone"], path))

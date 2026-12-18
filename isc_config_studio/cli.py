@@ -51,7 +51,7 @@ def _cmd_generate(args: argparse.Namespace) -> int:
 def _cmd_validate(args: argparse.Namespace) -> int:
     try:
         results = validate_directory(args.directory)
-    except (OSError, json.JSONDecodeError, KeyError) as exc:
+    except (OSError, json.JSONDecodeError, KeyError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -70,6 +70,12 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             print(f"OK   {result.tool}: {result.target}")
 
     print(f"{len(results)} checks, {failed} failed, {skipped} skipped")
+    if args.require_tools and skipped:
+        print(
+            "error: --require-tools was given but some validators are missing",
+            file=sys.stderr,
+        )
+        return 1
     if results and skipped == len(results):
         print("Install bind9utils and kea-dhcp4-server to run the real validators.")
     return 1 if failed else 0
@@ -132,6 +138,12 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         required=True,
         help="output directory from 'generate'",
+    )
+    validate.add_argument(
+        "--require-tools",
+        dest="require_tools",
+        action="store_true",
+        help="exit non-zero when a validator tool is missing (for CI)",
     )
     validate.set_defaults(func=_cmd_validate)
 

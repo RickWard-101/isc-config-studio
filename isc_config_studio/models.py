@@ -1,10 +1,13 @@
 """Template model for ISC Config Studio.
 
 The BIND 9 and Kea DHCP blueprints in ``network-configs`` hardcode one
-example network (example.com, 10.0.0.0/24, enp2s0).  Every value they
-hardcode is a field here, so the generators can render the same files for
-any home network.  Values that can be derived from other fields (LAN CIDR,
-reverse zone, zone file names) stay derived properties instead of fields.
+example network (example.com, 10.0.0.0/24, enp2s0).  Every value they use in
+the generated config files is a field here, so the generators can render the
+same files for any home network.  Values that can be derived from other
+fields (LAN CIDR, reverse zone, zone file names) stay derived properties.
+
+Host records are A/PTR only, which is what the blueprints use.
+``wan_interface``/``wan_ip`` are carried for the future routing/NAT output.
 """
 
 from __future__ import annotations
@@ -15,13 +18,14 @@ from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Mapping
 
 _HOST_LABEL_RE = re.compile(r"^(?!-)[A-Za-z0-9-]{1,63}(?<!-)$")
+_SAFE_BIND_PATH_RE = re.compile(r"^/[A-Za-z0-9._/-]+$")
 
 
 class ConfigError(ValueError):
     """Raised when a settings document cannot be turned into a config."""
 
 
-def _is_ipv4(value: str) -> bool:
+def _is_ipv4(value: Any) -> bool:
     try:
         ipaddress.IPv4Address(value)
     except ValueError:
@@ -29,7 +33,7 @@ def _is_ipv4(value: str) -> bool:
     return True
 
 
-def _is_network(value: str) -> bool:
+def _is_network(value: Any) -> bool:
     try:
         ipaddress.IPv4Network(value, strict=False)
     except ValueError:
@@ -37,14 +41,25 @@ def _is_network(value: str) -> bool:
     return True
 
 
-def _is_host_label(label: str) -> bool:
-    return bool(_HOST_LABEL_RE.match(label))
+def _is_host_label(label: Any) -> bool:
+    return isinstance(label, str) and bool(_HOST_LABEL_RE.match(label))
 
 
-def _is_domain(domain: str) -> bool:
+def _is_domain(domain: Any) -> bool:
     if not domain:
         return False
     return all(_is_host_label(label) for label in domain.split("."))
+
+
+def _is_safe_bind_path(value: Any) -> bool:
+    """True for an absolute path that is safe inside a quoted BIND string."""
+    if not isinstance(value, str) or not _SAFE_BIND_PATH_RE.match(value):
+        return False
+    return ".." not in value.split("/")
+
+
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
 @dataclass(frozen=True)
@@ -80,7 +95,7 @@ class SoaSettings:
     def validate(self, label: str) -> list[str]:
         errors = []
         for name in ("ttl", "serial", "refresh", "retry", "expire", "minimum"):
-            if getattr(self, name) <= 0:
+            if not _is_positive_int(getattr(self, name)):
                 errors.append(f"{label}.{name} must be a positive integer")
         return errors
 
@@ -89,6 +104,30 @@ _NESTED_SETTINGS: dict[str, type] = {
     "forward_soa": SoaSettings,
     "reverse_soa": SoaSettings,
 }
+
+_STR_FIELDS = (
+    "domain",
+    "lan_ip",
+    "lan_interface",
+    "wan_interface",
+    "bind_dir",
+    "bind_cache_dir",
+    "dns_mode",
+    "soa_admin",
+    "dhcp_pool_start",
+    "dhcp_pool_end",
+    "lease_type",
+    "lease_database",
+)
+_OPTIONAL_STR_FIELDS = ("wan_ip", "apex_ip", "gateway_ip", "dns_server_ip")
+_INT_FIELDS = ("lan_prefix", "subnet_id", "valid_lifetime", "renew_timer", "rebind_timer")
+_STR_LIST_FIELDS = ("forwarders", "nameservers")
+_OPTIONAL_STR_LIST_FIELDS = (
+    "listen_on",
+    "trusted_networks",
+    "allow_transfer",
+    "nameserver_ips",
+)
 
 
 @dataclass
@@ -110,6 +149,7 @@ class StudioConfig:
     forwarders: list[str] = field(default_factory=lambda: ["1.1.1.1", "8.8.8.8"])
     listen_on: list[str] | None = None
     trusted_networks: list[str] | None = None
+    allow_transfer: list[str] | None = None
     nameservers: list[str] = field(default_factory=lambda: ["ns1", "ns2"])
     nameserver_ips: list[str] | None = None
     apex_ip: str | None = None
@@ -120,8 +160,11 @@ class StudioConfig:
 
     # -- Kea DHCP --------------------------------------------------------
     subnet_id: int = 1
+    gateway_ip: str | None = None
+    dns_server_ip: str | None = None
     dhcp_pool_start: str = "10.0.0.10"
     dhcp_pool_end: str = "10.0.0.100"
+    lease_type: str = "memfile"
     lease_database: str = "/var/lib/kea/kea-leases4.csv"
     valid_lifetime: int = 4000
     renew_timer: int = 1000
@@ -161,6 +204,14 @@ class StudioConfig:
         return [self.lan_ip] * len(self.nameservers)
 
     @property
+    def effective_gateway_ip(self) -> str:
+        return self.gateway_ip or self.lan_ip
+
+    @property
+    def effective_dns_server_ip(self) -> str:
+        return self.dns_server_ip or self.lan_ip
+
+    @property
     def reverse_octets(self) -> list[str]:
         octets = str(self.lan_network.network_address).split(".")
         return list(reversed(octets[: self.lan_prefix // 8]))
@@ -190,15 +241,22 @@ class StudioConfig:
         return f"{name}.{self.domain}."
 
     def reverse_records(self) -> list[tuple[str, str]]:
-        """(last octet, PTR target) pairs, one per address, apex first."""
+        """(PTR owner, target) pairs, one per address, apex first.
+
+        The owner drops the network octets and reverses what is left, so a
+        /16 zone gets ``2.1`` for 192.168.1.2 instead of a bare ``2``.
+        """
         network = self.lan_network
+        prefix_octets = self.lan_prefix // 8
         seen: dict[str, str] = {}
 
         def add(ip: str, target: str) -> None:
             address = ipaddress.IPv4Address(ip)
             if address not in network:
                 return
-            seen.setdefault(str(address), target)
+            host_octets = str(address).split(".")[prefix_octets:]
+            owner = ".".join(reversed(host_octets)) or "@"
+            seen.setdefault(owner, target)
 
         add(self.effective_apex_ip, self.fqdn("@"))
         for nameserver, ip in zip(self.nameservers, self.effective_nameserver_ips):
@@ -206,7 +264,7 @@ class StudioConfig:
         for host in self.hosts:
             add(host.ip, self.fqdn(host.name))
 
-        return [(ip.rsplit(".", 1)[-1], target) for ip, target in seen.items()]
+        return list(seen.items())
 
     # -- validation ------------------------------------------------------
     def validate(self) -> list[str]:
@@ -217,10 +275,14 @@ class StudioConfig:
 
         if not _is_ipv4(self.lan_ip):
             errors.append(f"lan_ip {self.lan_ip!r} is not a valid IPv4 address")
-        if self.apex_ip is not None and not _is_ipv4(self.apex_ip):
-            errors.append(f"apex_ip {self.apex_ip!r} is not a valid IPv4 address")
-        if self.wan_ip is not None and not _is_ipv4(self.wan_ip):
-            errors.append(f"wan_ip {self.wan_ip!r} is not a valid IPv4 address")
+        for name, value in (
+            ("apex_ip", self.apex_ip),
+            ("wan_ip", self.wan_ip),
+            ("gateway_ip", self.gateway_ip),
+            ("dns_server_ip", self.dns_server_ip),
+        ):
+            if value is not None and not _is_ipv4(value):
+                errors.append(f"{name} {value!r} is not a valid IPv4 address")
 
         if not 8 <= self.lan_prefix <= 32:
             errors.append("lan_prefix must be between 8 and 32")
@@ -228,6 +290,13 @@ class StudioConfig:
             errors.append(
                 "lan_prefix must be a multiple of 8 (8, 16, 24 or 32) so the reverse zone can be derived"
             )
+
+        for name, value in (("bind_dir", self.bind_dir), ("bind_cache_dir", self.bind_cache_dir)):
+            if not _is_safe_bind_path(value):
+                errors.append(
+                    f"{name} must be an absolute path using only letters, digits, dot, "
+                    "underscore, dash and slash (no quotes, semicolons or '..')"
+                )
 
         if self.dns_mode not in ("forwarder", "recursive"):
             errors.append(f"dns_mode {self.dns_mode!r} must be 'forwarder' or 'recursive'")
@@ -252,6 +321,13 @@ class StudioConfig:
                 if not _is_network(network):
                     errors.append(f"trusted network {network!r} is not a valid IPv4 network")
 
+        if self.allow_transfer is not None:
+            for address in self.allow_transfer:
+                if not (_is_ipv4(address) or _is_network(address)):
+                    errors.append(
+                        f"allow_transfer entry {address!r} is not an IPv4 address or network"
+                    )
+
         if not self.nameservers:
             errors.append("at least one nameserver is required")
         for nameserver in self.nameservers:
@@ -270,16 +346,28 @@ class StudioConfig:
         for host in self.hosts:
             errors.extend(host.validate())
 
-        if not self.lan_interface.strip():
+        if not isinstance(self.lan_interface, str) or not self.lan_interface.strip():
             errors.append("lan_interface is required")
 
         errors.extend(self.forward_soa.validate("forward_soa"))
         errors.extend(self.reverse_soa.validate("reverse_soa"))
 
         for name in ("valid_lifetime", "renew_timer", "rebind_timer"):
-            if getattr(self, name) <= 0:
+            if not _is_positive_int(getattr(self, name)):
                 errors.append(f"{name} must be a positive integer")
-        if self.subnet_id <= 0:
+        if all(
+            _is_positive_int(getattr(self, name))
+            for name in ("valid_lifetime", "renew_timer", "rebind_timer")
+        ):
+            if self.renew_timer >= self.rebind_timer:
+                errors.append("renew_timer must be less than rebind_timer")
+            if self.rebind_timer > self.valid_lifetime:
+                errors.append("rebind_timer must not be greater than valid_lifetime")
+
+        if self.lease_type not in ("memfile", "mysql", "postgresql"):
+            errors.append(f"lease_type {self.lease_type!r} must be memfile, mysql or postgresql")
+
+        if not isinstance(self.subnet_id, int) or isinstance(self.subnet_id, bool) or self.subnet_id <= 0:
             errors.append("subnet_id must be a positive integer")
 
         try:
@@ -322,26 +410,69 @@ class StudioConfig:
         unknown = sorted(set(data) - known)
         if unknown:
             raise ConfigError(f"unknown setting(s): {', '.join(unknown)}")
+
         values: dict[str, Any] = dict(data)
-        if "hosts" in values:
-            values["hosts"] = [_host_from_json(item) for item in values["hosts"]]
-        for key, nested_type in _NESTED_SETTINGS.items():
-            if key in values and isinstance(values[key], Mapping):
-                try:
-                    values[key] = nested_type(**values[key])
-                except TypeError as exc:
-                    raise ConfigError(f"cannot read {key}: {exc}") from exc
+        for key, value in list(values.items()):
+            if key == "hosts":
+                if not isinstance(value, (list, tuple)):
+                    raise ConfigError("hosts must be a list of {name, ip} records")
+                values[key] = [_host_from_json(item) for item in value]
+            elif key in _STR_FIELDS:
+                if not isinstance(value, str):
+                    raise ConfigError(f"{key} must be a string")
+            elif key in _OPTIONAL_STR_FIELDS:
+                if value is not None and not isinstance(value, str):
+                    raise ConfigError(f"{key} must be a string or null")
+            elif key in _INT_FIELDS:
+                if isinstance(value, bool) or not isinstance(value, int):
+                    raise ConfigError(f"{key} must be an integer")
+            elif key in _STR_LIST_FIELDS:
+                values[key] = _str_list(value, key)
+            elif key in _OPTIONAL_STR_LIST_FIELDS:
+                if value is not None:
+                    values[key] = _str_list(value, key)
+            elif key in _NESTED_SETTINGS:
+                values[key] = _nested_from_json(key, value, _NESTED_SETTINGS[key])
         return cls(**values)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
+def _str_list(value: Any, name: str) -> list[str]:
+    if not isinstance(value, (list, tuple)) or not all(
+        isinstance(item, str) for item in value
+    ):
+        raise ConfigError(f"{name} must be a list of strings")
+    return list(value)
+
+
+def _nested_from_json(name: str, value: Any, nested_type: type) -> Any:
+    if not isinstance(value, Mapping):
+        raise ConfigError(f"{name} must be an object")
+    for key, item in value.items():
+        if isinstance(item, bool) or not isinstance(item, int):
+            raise ConfigError(f"{name}.{key} must be an integer")
+    try:
+        return nested_type(**value)
+    except TypeError as exc:
+        raise ConfigError(f"cannot read {name}: {exc}") from exc
+
+
 def _host_from_json(item: Any) -> HostRecord:
     if isinstance(item, HostRecord):
         return item
     if isinstance(item, Mapping):
-        return HostRecord(name=item["name"], ip=item["ip"])
+        try:
+            name, ip = item["name"], item["ip"]
+        except KeyError as exc:
+            raise ConfigError(f"host record {dict(item)!r} is missing {exc.args[0]!r}") from exc
+        if not isinstance(name, str) or not isinstance(ip, str):
+            raise ConfigError(f"host record {dict(item)!r} needs a string name and ip")
+        return HostRecord(name=name, ip=ip)
     if isinstance(item, (list, tuple)) and len(item) == 2:
-        return HostRecord(*item)
+        name, ip = item
+        if not isinstance(name, str) or not isinstance(ip, str):
+            raise ConfigError(f"host record {item!r} needs a string name and ip")
+        return HostRecord(name=name, ip=ip)
     raise ConfigError(f"cannot read host record {item!r}")

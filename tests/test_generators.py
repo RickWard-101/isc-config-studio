@@ -5,6 +5,7 @@ from pathlib import Path
 
 from isc_config_studio.generators import (
     MANIFEST_NAME,
+    GeneratedFile,
     generate_all,
     generate_forward_zone,
     generate_kea_dhcp4,
@@ -13,7 +14,7 @@ from isc_config_studio.generators import (
     generate_reverse_zone,
     write_output,
 )
-from isc_config_studio.models import StudioConfig
+from isc_config_studio.models import ConfigError, StudioConfig
 
 
 class GeneratorTests(unittest.TestCase):
@@ -25,6 +26,7 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(
             names,
             [
+                "named.conf",
                 "named.conf.local",
                 "named.conf.options",
                 "db.example.com",
@@ -32,6 +34,12 @@ class GeneratorTests(unittest.TestCase):
                 "kea-dhcp4.conf",
             ],
         )
+
+    def test_main_named_conf_includes_fragments(self):
+        files = {generated.name: generated for generated in generate_all(self.config)}
+        main = files["named.conf"].content
+        self.assertIn('include "/etc/bind/named.conf.options";', main)
+        self.assertIn('include "/etc/bind/named.conf.local";', main)
 
     def test_generate_all_single_layout(self):
         files = generate_all(self.config, layout="single")
@@ -147,6 +155,41 @@ class GeneratorTests(unittest.TestCase):
     def test_kea_subnet_id(self):
         document = json.loads(generate_kea_dhcp4(StudioConfig(subnet_id=7)))
         self.assertEqual(document["Dhcp4"]["subnet4"][0]["id"], 7)
+
+    def test_kea_gateway_and_dns_options(self):
+        document = json.loads(
+            generate_kea_dhcp4(StudioConfig(gateway_ip="10.0.0.254", dns_server_ip="10.0.0.53"))
+        )
+        options = {
+            item["name"]: item["data"]
+            for item in document["Dhcp4"]["subnet4"][0]["option-data"]
+        }
+        self.assertEqual(options["routers"], "10.0.0.254")
+        self.assertEqual(options["domain-name-servers"], "10.0.0.53")
+
+    def test_kea_lease_type(self):
+        document = json.loads(generate_kea_dhcp4(StudioConfig(lease_type="mysql")))
+        lease = document["Dhcp4"]["lease-database"]
+        self.assertEqual(lease, {"type": "mysql"})
+
+    def test_allow_transfer_block(self):
+        text = generate_named_conf_local(StudioConfig(allow_transfer=["192.168.122.122"]))
+        self.assertEqual(text.count("allow-transfer"), 2)
+        self.assertIn("        192.168.122.122;", text)
+        self.assertNotIn("allow-transfer", generate_named_conf_local(self.config))
+
+    def test_empty_nameservers_raise_clear_error(self):
+        with self.assertRaises(ConfigError):
+            generate_all(StudioConfig(nameservers=[]))
+
+    def test_write_output_rejects_escaping_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "out"
+            with self.assertRaises(ValueError):
+                write_output(
+                    [GeneratedFile("../evil.conf", "bind-conf", "zone evil {}")], output
+                )
+            self.assertFalse((Path(tmp) / "evil.conf").exists())
 
     def test_write_output_writes_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:

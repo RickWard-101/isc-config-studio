@@ -14,6 +14,7 @@
   ],
   "listen_on": null,
   "trusted_networks": null,
+  "allow_transfer": null,
   "nameservers": [
     "ns1",
     "ns2"
@@ -44,8 +45,11 @@
     "minimum": 86400
   },
   "subnet_id": 1,
+  "gateway_ip": null,
+  "dns_server_ip": null,
   "dhcp_pool_start": "10.0.0.10",
   "dhcp_pool_end": "10.0.0.100",
+  "lease_type": "memfile",
   "lease_database": "/var/lib/kea/kea-leases4.csv",
   "valid_lifetime": 4000,
   "renew_timer": 1000,
