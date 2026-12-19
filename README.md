@@ -115,7 +115,7 @@ Everything below the basics lives in two documents:
   validators, continuous integration, the code architecture, development and
   tests.
 
-## Built with
+# Built with Agentic development AI
 
-Agentic development: a team of AI agents using various cloud LLMs and local
-models running in Docker with Ollama, orchestrated with Orca IDE.
+A team of AI agents (cloud and local LLMs) running in a Docker with Ollama while being orchestrated with Orca IDE. 
+Networking planning and configurations made by me | Python code and everything else written by AI's | 
